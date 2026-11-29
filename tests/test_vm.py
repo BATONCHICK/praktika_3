@@ -160,8 +160,89 @@ class VirtualMachineTests(unittest.TestCase):
         with self.assertRaisesRegex(ExecutionError, message):
             machine.run()
 
-    def test_popcnt_requires_stage_four(self) -> None:
-        """Сообщить об этапе 4 при исполнении корректной команды popcnt."""
-        machine = make_vm("load,r0,1", "popcnt,r0,r1")
-        with self.assertRaisesRegex(ExecutionError, r"popcnt.*этапе 4"):
+    def test_popcnt_writes_count(self) -> None:
+        """Записать число единичных битов даже при нулевом результате."""
+        cases = ((0, 0), (1, 1), (128, 1), (5, 2), (7, 3), (262143, 18))
+        for value, count in cases:
+            with self.subTest(value=value):
+                machine = make_vm(
+                    "load,r12,100",
+                    "load,r0,262143",
+                    "write,r0,r12",
+                    f"load,r29,{value}",
+                    "popcnt,r29,r12",
+                )
+                machine.run()
+                self.assertEqual(machine.dump(100, 103), [count, 0, 0, 0])
+
+    def test_popcnt_counts_all_bits_of_word_read_from_memory(self) -> None:
+        """Посчитать 32 бита в слове, подготовленном двумя записями."""
+        machine = make_vm(
+            "load,r1,100",
+            "load,r2,65535",
+            "write,r2,r1",
+            "load,r1,102",
+            "write,r2,r1",
+            "load,r1,100",
+            "read,r1,r29,0",
+            "load,r12,262140",
+            "popcnt,r29,r12",
+        )
+        machine.run()
+        self.assertEqual(machine.dump(100, 103), [255, 255, 255, 255])
+        self.assertEqual(machine.dump(262140, 262143), [32, 0, 0, 0])
+
+    def test_popcnt_preserves_both_registers(self) -> None:
+        """Сохранить операнд и адрес в регистрах после записи результата."""
+        machine = make_vm(
+            "load,r1,7",
+            "load,r2,100",
+            "popcnt,r1,r2",
+            "load,r3,104",
+            "write,r1,r3",
+            "load,r3,108",
+            "write,r2,r3",
+        )
+        machine.run()
+        self.assertEqual(
+            machine.dump(100, 111), [3, 0, 0, 0, 7, 0, 0, 0, 100, 0, 0, 0]
+        )
+
+    def test_popcnt_accepts_same_register_for_value_and_address(self) -> None:
+        """Использовать исходное значение и как операнд, и как адрес."""
+        machine = make_vm(
+            "load,r31,100",
+            "popcnt,r31,r31",
+            "load,r1,104",
+            "write,r31,r1",
+        )
+        machine.run()
+        self.assertEqual(machine.dump(100, 107), [3, 0, 0, 0, 100, 0, 0, 0])
+
+    def test_popcnt_word_crosses_memory_end(self) -> None:
+        """Отклонить запись неполного слова без изменения края памяти."""
+        machine = make_vm(
+            "load,r0,262140",
+            "load,r1,255",
+            "write,r1,r0",
+            "load,r0,262141",
+            "popcnt,r1,r0",
+        )
+        with self.assertRaisesRegex(ExecutionError, r"262141"):
             machine.run()
+        self.assertEqual(machine.dump(262140, 262143), [255, 0, 0, 0])
+
+    def test_popcnt_preserves_neighboring_bytes(self) -> None:
+        """Перезаписать только четыре байта слова по невыровненному адресу."""
+        machine = make_vm(
+            "load,r0,100",
+            "load,r1,262143",
+            "write,r1,r0",
+            "load,r0,104",
+            "write,r1,r0",
+            "load,r0,101",
+            "load,r2,7",
+            "popcnt,r2,r0",
+        )
+        machine.run()
+        self.assertEqual(machine.dump(100, 107), [255, 3, 0, 0, 0, 255, 3, 0])

@@ -1,4 +1,4 @@
-"""Проверки CLI интерпретатора и копирования массива через реальные файлы."""
+"""Проверки CLI интерпретатора через реальные файлы."""
 
 import json
 import subprocess
@@ -10,11 +10,14 @@ from tempfile import TemporaryDirectory
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 COPY_CSV = PROJECT_ROOT / "examples" / "copy_array.csv"
+POPCNT_CSV = PROJECT_ROOT / "examples" / "popcnt_demo.csv"
 SOURCE_START = 256
 DESTINATION_START = 288
 PROGRAM_START = 0
 WORD_SIZE = 4
 EXPECTED_ARRAY = [17, 1024, 0, 262143, 255]
+POPCNT_START = 256
+EXPECTED_COUNTS = (0, 2, 3, 2, 8, 18)
 SUCCESS = 0
 RUNTIME_ERROR = 1
 ARGUMENT_ERROR = 2
@@ -37,7 +40,7 @@ def run_interpreter(
 
 
 class InterpreterCliTests(unittest.TestCase):
-    """Проверки границ JSON-дампа, ошибок и копирования массива."""
+    """Проверки JSON-дампа, ошибок и демонстрационных программ."""
 
     def setUp(self) -> None:
         """Выделить временные пути для программы и JSON-дампа."""
@@ -47,16 +50,21 @@ class InterpreterCliTests(unittest.TestCase):
         self.program = self.workdir / "input program.bin"
         self.dump_file = self.workdir / "output memory.dump.json"
 
-    def test_copy_array_from_csv(self) -> None:
-        """Исполнить пример и сравнить оба массива и сохранённый код."""
+    def assemble(self, source: Path) -> bytes:
+        """Создать бинарный файл штатным ассемблером и вернуть его байты."""
         assembler = subprocess.run(
-            [str(PROJECT_ROOT / "run.sh"), str(COPY_CSV), str(self.program)],
+            [str(PROJECT_ROOT / "run.sh"), str(source), str(self.program)],
             cwd=PROJECT_ROOT,
             capture_output=True,
             text=True,
             check=False,
         )
         self.assertEqual(assembler.returncode, SUCCESS, assembler.stderr)
+        return self.program.read_bytes()
+
+    def test_copy_array_from_csv(self) -> None:
+        """Исполнить пример и сравнить оба массива и сохранённый код."""
+        program = self.assemble(COPY_CSV)
         width = WORD_SIZE * len(EXPECTED_ARRAY)
         end = DESTINATION_START + width - 1
         result = run_interpreter(
@@ -69,7 +77,6 @@ class InterpreterCliTests(unittest.TestCase):
             value.to_bytes(WORD_SIZE, "little") for value in EXPECTED_ARRAY
         )
         contents = bytes(dump["memory"])
-        program = self.program.read_bytes()
         self.assertLessEqual(len(program), SOURCE_START)
         self.assertEqual(dump["start"], PROGRAM_START)
         self.assertEqual(dump["end"], end)
@@ -77,6 +84,23 @@ class InterpreterCliTests(unittest.TestCase):
         self.assertEqual(contents[:len(program)], program)
         self.assertEqual(contents[SOURCE_START:SOURCE_START + width], expected)
         self.assertEqual(contents[DESTINATION_START:], expected)
+
+    def test_popcnt_demo_from_csv(self) -> None:
+        """Собрать и выполнить демонстрацию с шестью 32-битными результатами."""
+        program = self.assemble(POPCNT_CSV)
+        self.assertLessEqual(len(program), POPCNT_START)
+        end = POPCNT_START + WORD_SIZE * len(EXPECTED_COUNTS) - 1
+        result = run_interpreter(
+            self.program, self.dump_file, POPCNT_START, end
+        )
+        self.assertEqual(result.returncode, SUCCESS, result.stderr)
+        dump = json.loads(self.dump_file.read_text(encoding="utf-8"))
+        expected = b"".join(
+            count.to_bytes(WORD_SIZE, "little") for count in EXPECTED_COUNTS
+        )
+        self.assertEqual(
+            dump, {"start": POPCNT_START, "end": end, "memory": list(expected)}
+        )
 
     def test_single_byte_range(self) -> None:
         """Сохранить ровно один байт по заданному ненулевому адресу."""

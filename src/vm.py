@@ -84,7 +84,7 @@ class VirtualMachine:
             self._pc = next_pc
 
     def _execute(self, instruction: Instruction) -> None:
-        """Выполнить базовую инструкцию по декодированным полям."""
+        """Выполнить инструкцию по декодированным полям."""
         opcode = instruction.opcode
         operand_b = instruction.operand_b
         operand_c = instruction.operand_c
@@ -98,14 +98,14 @@ class VirtualMachine:
             self._registers[operand_c] = int.from_bytes(
                 self._memory[_word_slice(address)], byteorder=BYTE_ORDER
             )
-        elif opcode == WRITE_OPCODE:
+        elif opcode in (WRITE_OPCODE, POPCNT_OPCODE):
             address = self._registers[operand_c]
             value = self._registers[operand_b]
+            if opcode == POPCNT_OPCODE:
+                value = bin(value).count("1")
             self._memory[_word_slice(address)] = value.to_bytes(
                 WORD_SIZE, byteorder=BYTE_ORDER
             )
-        elif opcode == POPCNT_OPCODE:
-            raise ExecutionError("команда popcnt() будет доступна на этапе 4")
         else:
             raise ExecutionError(f"код операции {opcode} не поддерживается")
 
