@@ -1,11 +1,22 @@
 """Проверки CLI интерпретатора через реальные файлы."""
 
 import json
+import struct
 import subprocess
 import sys
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
+
+from src.assembler import (
+    INSTRUCTION_SIZE,
+    POPCNT_OPCODE,
+    READ_OPCODE,
+    decode_instruction,
+    encode_program,
+    parse_program,
+)
+from src.vm import VirtualMachine
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -18,6 +29,9 @@ WORD_SIZE = 4
 EXPECTED_ARRAY = [17, 1024, 0, 262143, 255]
 POPCNT_START = 256
 EXPECTED_COUNTS = (0, 2, 3, 2, 8, 18)
+VECTOR_START = 256
+VECTOR_END = 275
+VECTOR_FORMAT = "<5I"
 SUCCESS = 0
 RUNTIME_ERROR = 1
 ARGUMENT_ERROR = 2
@@ -100,6 +114,92 @@ class InterpreterCliTests(unittest.TestCase):
         )
         self.assertEqual(
             dump, {"start": POPCNT_START, "end": end, "memory": list(expected)}
+        )
+
+    def assert_initial_vector(
+        self, program: bytes, original: tuple[int, ...]
+    ) -> None:
+        """Сверить исходный вектор и последовательность команд вычисления."""
+        expected_opcodes = (READ_OPCODE, POPCNT_OPCODE) * len(original)
+        evaluation_size = len(expected_opcodes) * INSTRUCTION_SIZE
+        initialization = program[:-evaluation_size]
+        evaluation = program[-evaluation_size:]
+        commands = (
+            decode_instruction(evaluation[start:start + INSTRUCTION_SIZE])
+            for start in range(0, len(evaluation), INSTRUCTION_SIZE)
+        )
+        actual_opcodes = tuple(command.opcode for command in commands)
+        self.assertEqual(actual_opcodes, expected_opcodes)
+
+        machine = VirtualMachine(initialization)
+        machine.run()
+        vector = bytes(machine.dump(VECTOR_START, VECTOR_END))
+        self.assertEqual(struct.unpack(VECTOR_FORMAT, vector), original)
+
+    def assert_neighboring_data(
+        self, program: bytes, expected: tuple[int, ...]
+    ) -> None:
+        """Проверить ненулевые соседние байты и целостность кода."""
+        guard_commands = (
+            "load,r30,65535",
+            "load,r31,252",
+            "write,r30,r31",
+            "load,r31,254",
+            "write,r30,r31",
+            "load,r31,276",
+            "write,r30,r31",
+        )
+        guard_code = encode_program(parse_program(guard_commands))
+        guarded_program = guard_code + program
+        self.assertLessEqual(len(guarded_program), VECTOR_START - WORD_SIZE)
+        machine = VirtualMachine(guarded_program)
+        machine.run()
+        code = bytes(machine.dump(PROGRAM_START, len(guarded_program) - 1))
+        self.assertEqual(code, guarded_program)
+        memory = machine.dump(VECTOR_START - WORD_SIZE, VECTOR_END + WORD_SIZE)
+        actual = struct.unpack("<7I", bytes(memory))
+        self.assertEqual(actual, (0xFFFFFFFF, *expected, 0xFFFF))
+
+    def assert_popcnt_vector(
+        self,
+        filename: str,
+        original: tuple[int, ...],
+        expected: tuple[int, ...],
+    ) -> None:
+        """Собрать CSV, проверить выполнение и расшифровать дамп из CLI."""
+        program = self.assemble(PROJECT_ROOT / "examples" / filename)
+        self.assertLessEqual(len(program), VECTOR_START)
+        result = run_interpreter(
+            self.program, self.dump_file, VECTOR_START, VECTOR_END
+        )
+        self.assertEqual(result.returncode, SUCCESS, result.stderr)
+        dump = json.loads(self.dump_file.read_text(encoding="utf-8"))
+        dump_range = (dump["start"], dump["end"])
+        self.assertEqual(dump_range, (VECTOR_START, VECTOR_END))
+        self.assertEqual(
+            struct.unpack(VECTOR_FORMAT, bytes(dump["memory"])), expected
+        )
+        self.assert_initial_vector(program, original)
+        self.assert_neighboring_data(program, expected)
+
+    def test_popcnt_vector_ordinary_values(self) -> None:
+        """Перезаписать пять обычных значений их счётчиками битов."""
+        self.assert_popcnt_vector(
+            "popcnt_vector_1.csv", (1, 2, 3, 4, 5), (1, 1, 2, 1, 2)
+        )
+
+    def test_popcnt_vector_boundaries(self) -> None:
+        """Перезаписать граничные значения от нуля до 18-битного максимума."""
+        self.assert_popcnt_vector(
+            "popcnt_vector_2.csv",
+            (0, 255, 1024, 65535, 262143),
+            (0, 8, 1, 16, 18),
+        )
+
+    def test_popcnt_vector_mixed_bits(self) -> None:
+        """Перезаписать значения с разными расположениями единичных битов."""
+        self.assert_popcnt_vector(
+            "popcnt_vector_3.csv", (170, 85, 15, 128, 12345), (4, 4, 4, 1, 6)
         )
 
     def test_single_byte_range(self) -> None:

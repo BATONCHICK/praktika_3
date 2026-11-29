@@ -257,6 +257,54 @@ PY
 | 255 | 272 | 8 |
 | 262143 | 276 | 18 |
 
+## Демонстрация этапа 5
+
+Каждая программа сначала записывает пять исходных значений в память
+командами `load` и `write`. Регистры `r1`–`r5` содержат адреса
+элементов. Затем `read` по очереди читает слова относительно базы
+`r1` в `r0`. Следом `popcnt` записывает число единичных битов
+на адрес прочитанного элемента.
+
+Код каждой программы занимает 125 байт по адресам 0–124. Вектор
+начинается с адреса 256. Его 32-битные слова little-endian начинаются
+по адресам 256, 260, 264, 268 и 272. Дамп содержит 20 байтов по адресам
+256–275 включительно.
+
+| Программа | Исходный вектор | Ожидаемый результат |
+| --- | --- | --- |
+| `popcnt_vector_1.csv` | `[1, 2, 3, 4, 5]` | `[1, 1, 2, 1, 2]` |
+| `popcnt_vector_2.csv` | `[0, 255, 1024, 65535, 262143]` | `[0, 8, 1, 16, 18]` |
+| `popcnt_vector_3.csv` | `[170, 85, 15, 128, 12345]` | `[4, 4, 4, 1, 6]` |
+
+```sh
+demo_dir=$(mktemp -d)
+for vector_number in 1 2 3; do
+    vector_name="popcnt_vector_${vector_number}"
+    ./run.sh "examples/$vector_name.csv" "$demo_dir/$vector_name.bin"
+    python3 -B -m src.interpreter "$demo_dir/$vector_name.bin" "$demo_dir/$vector_name.dump.json" 256 275
+    printf '%s\n' "$vector_name"
+    cat "$demo_dir/$vector_name.dump.json"
+done
+
+python3 -B - "$demo_dir" <<'PY'
+import json
+import struct
+import sys
+from pathlib import Path
+
+directory = Path(sys.argv[1])
+expected_range = (256, 275)
+expected_vectors = ((1, 1, 2, 1, 2), (0, 8, 1, 16, 18), (4, 4, 4, 1, 6))
+for number, expected in enumerate(expected_vectors, start=1):
+    path = directory / f"popcnt_vector_{number}.dump.json"
+    dump = json.loads(path.read_text(encoding="utf-8"))
+    assert (dump["start"], dump["end"]) == expected_range
+    actual = struct.unpack("<5I", bytes(dump["memory"]))
+    assert actual == expected, (path.name, actual)
+    print(f"Вектор {number}", list(actual))
+PY
+```
+
 ## Структура и функции
 
 - `src/assembler.py` задаёт коды операций, разрядности и таблицу команд.
@@ -290,6 +338,8 @@ PY
 - `examples/references.csv` содержит эталоны для ассемблера.
   `examples/copy_array.csv` проверяет операции с памятью.
   `examples/popcnt_demo.csv` показывает вычисление `popcnt` и запись в память.
+  `examples/popcnt_vector_1.csv`, `examples/popcnt_vector_2.csv` и
+  `examples/popcnt_vector_3.csv` перезаписывают исходные векторы.
 - `tests/` проверяет оба CLI, ассемблирование, декодирование и исполнение.
 
 ## Тестирование
@@ -301,5 +351,7 @@ python3 -B -m unittest discover -s tests -v
 Тесты сверяют поля команд и эталонные байты, проверяют исполнение на
 границах памяти, доступ к коду через операции с данными, диагностику
 ошибок, содержимое JSON-дампа, точное копирование массива и вычисление
-`popcnt` для значений вплоть до `0xFFFFFFFF`. Отдельный шаг сборки проекта
+`popcnt` для значений вплоть до `0xFFFFFFFF`. Для трёх программ этапа 5
+проверяются исходные и итоговые данные, пять пар `read` и `popcnt`,
+сохранность кода и соседних слов памяти. Отдельный шаг сборки проекта
 не требуется.
